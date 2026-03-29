@@ -2277,7 +2277,13 @@ public class GLStateManager {
 
     private static void prepareClientArrays() {
         if (ShaderManager.getInstance().isEnabled() && VertexAttribState.hasAnyClientSideEnabledAttrib()) {
-            uploadClientArraysToVBO();
+            uploadClientArraysToVBO(0, -1);
+        }
+    }
+
+    private static void prepareClientArrays(int first, int count) {
+        if (ShaderManager.getInstance().isEnabled() && VertexAttribState.hasAnyClientSideEnabledAttrib()) {
+            uploadClientArraysToVBO(first, count);
         }
     }
 
@@ -2285,14 +2291,14 @@ public class GLStateManager {
      * If any enabled vertex attribute uses a client-side pointer (no VBO), upload all such
      * attribs into a shared stream VBO so the draw succeeds under core profile.
      */
-    private static void uploadClientArraysToVBO() {
+    private static void uploadClientArraysToVBO(int first, int count) {
         int totalBytes = 0;
         for (int i = 0; i < VertexAttribState.MAX_ATTRIBS; i++) {
             clientArraysVBOOffsets[i] = -1;
             final VertexAttribState.Attrib a = VertexAttribState.get(i);
             if (!a.enabled || a.clientPointer == null) continue;
             clientArraysVBOOffsets[i] = totalBytes;
-            totalBytes += a.clientPointer.remaining();
+            totalBytes += attribNeededBytes(a, first, count);
         }
         if (totalBytes == 0) return;
 
@@ -2313,11 +2319,21 @@ public class GLStateManager {
         for (int i = 0; i < VertexAttribState.MAX_ATTRIBS; i++) {
             if (clientArraysVBOOffsets[i] < 0) continue;
             final VertexAttribState.Attrib a = VertexAttribState.get(i);
-            RENDER_BACKEND.bufferSubData(GL15.GL_ARRAY_BUFFER, clientArraysVBOOffsets[i], a.clientPointer.duplicate());
+            final ByteBuffer slice = a.clientPointer.duplicate();
+            slice.limit(slice.position() + attribNeededBytes(a, first, count));
+            RENDER_BACKEND.bufferSubData(GL15.GL_ARRAY_BUFFER, clientArraysVBOOffsets[i], slice);
             RENDER_BACKEND.vertexAttribPointer(i, a.size, a.type, a.normalized, a.stride, (long) clientArraysVBOOffsets[i]);
         }
 
         glBindBuffer(GL15.GL_ARRAY_BUFFER, savedVBO);
+    }
+
+    private static int attribNeededBytes(VertexAttribState.Attrib a, int first, int count) {
+        if (count >= 0) {
+            final int needed = (first + count) * a.effectiveStride();
+            return Math.min(needed, a.clientPointer.remaining());
+        }
+        return a.clientPointer.remaining();
     }
 
     public static void glDrawArrays(int mode, int first, int count) {
@@ -2338,7 +2354,7 @@ public class GLStateManager {
         }
         prepareWideLineEmulation(mode);
         ShaderManager.getInstance().preDraw();
-        prepareClientArrays();
+        prepareClientArrays(first, count);
         if (mode == GL11.GL_QUADS) {
             QuadConverter.drawQuadsAsTriangles(first, count);
         } else if (mode == GL11.GL_POLYGON) {
